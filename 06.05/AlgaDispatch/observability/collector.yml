@@ -1,0 +1,69 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  batch:
+    timeout: 1s
+  filter/span_events:
+    error_mode: ignore
+    traces:
+      spanevent:
+        - 'name != "exception"'
+  transform/elastic_jvm:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        conditions:
+          - resource.attributes["telemetry.sdk.name"] == "io.micrometer"
+        statements:
+          - set(datapoint.attributes["jvm.memory.type"], "heap") where datapoint.attributes["area"] == "heap"
+          - set(datapoint.attributes["jvm.memory.type"], "non_heap") where datapoint.attributes["area"] == "nonheap"
+          - set(datapoint.attributes["jvm.memory.pool.name"], datapoint.attributes["id"]) where datapoint.attributes["area"] != nil
+      - context: metric
+        conditions:
+          - resource.attributes["telemetry.sdk.name"] == "io.micrometer"
+        statements:
+          - copy_metric(name="jvm.memory.limit") where metric.name == "jvm.memory.max"
+          - copy_metric(name="jvm.thread.count") where metric.name == "jvm.threads.live"
+          - copy_metric(name="jvm.cpu.recent_utilization") where metric.name == "process.cpu.usage"
+          - copy_metric(name="jvm.system.cpu.utilization") where metric.name == "system.cpu.usage"
+      - context: resource
+        conditions:
+          - resource.attributes["telemetry.sdk.name"] == "io.micrometer"
+        statements:
+          - set(resource.attributes["host.name"], resource.attributes["service.instance.id"]) where resource.attributes["host.name"] == nil
+          - set(resource.attributes["telemetry.sdk.name"], "opentelemetry")
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    metric_expiration: 30s
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+  otlphttp/elastic:
+    endpoint: http://apm-server:8200
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
+    metrics/elastic:
+      receivers: [otlp]
+      processors: [transform/elastic_jvm, batch]
+      exporters: [otlphttp/elastic]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/loki, otlphttp/elastic]
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/tempo]
+    traces/elastic:
+      receivers: [otlp]
+      processors: [filter/span_events, batch]
+      exporters: [otlphttp/elastic]
